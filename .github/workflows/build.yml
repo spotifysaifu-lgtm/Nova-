@@ -30,24 +30,32 @@ jobs:
       - name: Locate Android SDK
         shell: bash
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          echo "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools" >> "$GITHUB_PATH"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
 
       - name: Find SDK Manager
         shell: bash
         run: |
-          SDK="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDK" ]; then
-            SDK="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          SDK_ROOT="$ANDROID_HOME"
+          SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER="$(find "$SDK_ROOT/cmdline-tools" \
+              -type f -name sdkmanager -print -quit)"
           fi
-          if [ ! -x "$SDK" ]; then
-            echo "Android SDK manager not found"
+
+          if [ -z "$SDK_MANAGER" ] || [ ! -x "$SDK_MANAGER" ]; then
+            echo "ERROR: Android SDK manager not found."
+            find "$SDK_ROOT" -maxdepth 4 -type f | head -100
             exit 1
           fi
-          echo "SDKMANAGER=$SDK" >> "$GITHUB_ENV"
 
-      - name: Accept Android licenses
+          echo "SDKMANAGER=$SDK_MANAGER" >> "$GITHUB_ENV"
+          echo "Using $SDK_MANAGER"
+
+      - name: Accept Android SDK licenses
         shell: bash
         run: |
           yes | "$SDKMANAGER" --licenses || true
@@ -64,22 +72,61 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Verify project files
+      - name: Locate NOVA project
+        shell: bash
         run: |
+          PROJECT_DIR=""
+
+          while IFS= read -r FILE; do
+            DIR="$(dirname "$FILE")"
+
+            if [ -f "$DIR/app/build.gradle.kts" ]; then
+              PROJECT_DIR="$DIR"
+              break
+            fi
+          done < <(
+            find "$GITHUB_WORKSPACE" \
+              -type f \
+              -name settings.gradle.kts \
+              -not -path '*/.gradle/*'
+          )
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: NOVA Gradle project not found."
+            echo "Repository contents:"
+            find "$GITHUB_WORKSPACE" -maxdepth 5 -type f
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found NOVA project: $PROJECT_DIR"
+
+      - name: Verify project files
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+
           test -f settings.gradle.kts
           test -f build.gradle.kts
           test -f app/build.gradle.kts
           test -f app/src/main/AndroidManifest.xml
+
+          echo "Project structure verified."
           java -version
           gradle --version
 
       - name: Build NOVA Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          gradle :app:assembleDebug \
+            --no-daemon \
+            --stacktrace
 
-      - name: Upload NOVA APK
+      - name: Upload NOVA Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-v16-debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
