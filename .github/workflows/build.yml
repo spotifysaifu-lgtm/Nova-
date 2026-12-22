@@ -27,50 +27,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Locate Android SDK
+      - name: Extract NOVA project ZIP
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          ZIP_FILE="$GITHUB_WORKSPACE/nova-ai-v16-project.zip"
 
-      - name: Find SDK Manager
-        shell: bash
-        run: |
-          SDK_ROOT="$ANDROID_HOME"
-          SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-
-          if [ ! -x "$SDK_MANAGER" ]; then
-            SDK_MANAGER="$(find "$SDK_ROOT/cmdline-tools" \
-              -type f -name sdkmanager -print -quit)"
-          fi
-
-          if [ -z "$SDK_MANAGER" ] || [ ! -x "$SDK_MANAGER" ]; then
-            echo "ERROR: Android SDK manager not found."
-            find "$SDK_ROOT" -maxdepth 4 -type f | head -100
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: Project ZIP not found"
+            find "$GITHUB_WORKSPACE" -maxdepth 3 -type f
             exit 1
           fi
 
-          echo "SDKMANAGER=$SDK_MANAGER" >> "$GITHUB_ENV"
-          echo "Using $SDK_MANAGER"
+          mkdir -p "$RUNNER_TEMP/nova-project"
+          unzip -o "$ZIP_FILE" -d "$RUNNER_TEMP/nova-project"
 
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
-          yes | "$SDKMANAGER" --licenses || true
-
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          "$SDKMANAGER" --install "platform-tools"
-          "$SDKMANAGER" --install "platforms;android-35"
-          "$SDKMANAGER" --install "build-tools;35.0.0"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+          echo "Extracted project:"
+          find "$RUNNER_TEMP/nova-project" -maxdepth 4 -type f
 
       - name: Locate NOVA project
         shell: bash
@@ -85,45 +57,49 @@ jobs:
               break
             fi
           done < <(
-            find "$GITHUB_WORKSPACE" \
-              -type f \
-              -name settings.gradle.kts \
-              -not -path '*/.gradle/*'
+            find "$RUNNER_TEMP/nova-project" \
+              -type f -name settings.gradle.kts
           )
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: NOVA Gradle project not found."
-            echo "Repository contents:"
-            find "$GITHUB_WORKSPACE" -maxdepth 5 -type f
+            echo "ERROR: Gradle project not found in ZIP"
+            find "$RUNNER_TEMP/nova-project" -maxdepth 6 -type f
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found NOVA project: $PROJECT_DIR"
+          echo "Found project: $PROJECT_DIR"
 
-      - name: Verify project files
-        shell: bash
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install "platform-tools"
+          sdkmanager --install "platforms;android-35"
+          sdkmanager --install "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Verify project
         run: |
           cd "$PROJECT_DIR"
-
           test -f settings.gradle.kts
           test -f build.gradle.kts
           test -f app/build.gradle.kts
           test -f app/src/main/AndroidManifest.xml
-
-          echo "Project structure verified."
           java -version
           gradle --version
 
       - name: Build NOVA Debug APK
-        shell: bash
         run: |
           cd "$PROJECT_DIR"
-          gradle :app:assembleDebug \
-            --no-daemon \
-            --stacktrace
+          gradle :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Upload NOVA Debug APK
+      - name: Upload NOVA APK
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-v16-debug-APK
